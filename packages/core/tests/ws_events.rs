@@ -1,4 +1,4 @@
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use on_air_core::api::ws::WsEvent;
 use on_air_core::state::CoreState;
 use tokio::net::TcpListener;
@@ -150,4 +150,71 @@ async fn a_paused_service_still_streams_events_so_clients_see_it_come_back() {
     .await
     .expect("ServiceStateChanged reaches a client connected while paused");
     assert!(turned_on.contains("\"enabled\":true"), "{turned_on}");
+}
+
+#[tokio::test]
+async fn a_client_can_disable_meter_work_and_opt_back_in() {
+    let state = CoreState::new_mock().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = on_air_core::build_router(state.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let (mut socket, _) = connect_async(format!("ws://{addr}/api/ws?meter=false"))
+        .await
+        .unwrap();
+    assert_eq!(state.meter_tx.receiver_count(), 0);
+    socket
+        .send(Message::Text(
+            r#"{"type":"SetMeter","enabled":true}"#.into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while state.meter_tx.receiver_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    state
+        .meter_tx
+        .send(WsEvent::LevelMeter {
+            rms: 0.25,
+            peak: 0.5,
+        })
+        .unwrap();
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(1), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(frame, Message::Text(text) if text.contains("LevelMeter")));
+    socket
+        .send(Message::Text(
+            r#"{"type":"SetMeter","enabled":false}"#.into(),
+        ))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while state.meter_tx.receiver_count() != 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    state
+        .ws_tx
+        .send(WsEvent::ServiceStateChanged { enabled: true })
+        .unwrap();
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(1), socket.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(frame, Message::Text(text) if text.contains("ServiceStateChanged")));
+    socket.close(None).await.unwrap();
+    server.abort();
 }

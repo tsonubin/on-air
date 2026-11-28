@@ -94,7 +94,63 @@ impl Patchbay {
     }
 
     pub async fn snapshot(&self) -> PatchbaySnapshot {
-        self.inner.lock().await.snapshot.clone()
+        let inner = self.inner.lock().await;
+        let mut snapshot = inner.snapshot.clone();
+        // Read the sender's current evidence even while a refresh is waiting
+        // for SETUP. A saved cable never proves a receiver is playing.
+        for (id, (_, child)) in &inner.networks {
+            if let Some(node) = snapshot.nodes.iter_mut().find(|n| n.id == *id) {
+                let output = child.output().snapshot();
+                match output.phase {
+                    session::OutputPhase::Starting => node.state = "starting".into(),
+                    session::OutputPhase::Live => node.state = "playing".into(),
+                    session::OutputPhase::Failed => {
+                        node.state = "failed".into();
+                        node.detail = output.error.unwrap_or_else(|| "Playback failed".into());
+                    }
+                    session::OutputPhase::Idle => {
+                        if node.state == "playing" || node.state == "starting" {
+                            node.state = "available".into();
+                        }
+                    }
+                }
+            }
+        }
+        for link in &mut snapshot.links {
+            for target in inner.leaves(&link.target) {
+                if let Some(node) = snapshot.nodes.iter().find(|n| n.id == target) {
+                    if matches!(node.state.as_str(), "failed" | "unavailable") {
+                        link.state = node.state.clone();
+                        link.error = Some(node.detail.clone());
+                    }
+                }
+            }
+        }
+        snapshot
+    }
+
+    pub(crate) async fn audio_states(&self) -> Vec<CoreState> {
+        self.inner
+            .lock()
+            .await
+            .networks
+            .values()
+            .map(|(_, state)| state.clone())
+            .collect()
+    }
+
+    pub(crate) async fn restart_captures(&self) -> Result<(), String> {
+        let _transition = self.transition.lock().await;
+        let children = self.audio_states().await;
+        for child in children {
+            child.input().restart().await.map_err(|e| e.to_string())?;
+            if let Some(output) = child.output().active().filter(|o| o.transport == "airplay") {
+                session::activate(&child, &output.transport, &output.device_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     /// The terminal's single fader can follow one playing network output.

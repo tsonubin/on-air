@@ -1,5 +1,5 @@
 //! LAN AirPlay receivers (`_airplay._tcp`), including HomePod stereo pairs.
-//! OwnTone remains the Linux send path; this catalog does not depend on it.
+//! Discovery is independent of playback; Sonos AirPlay is selectable too.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -43,10 +43,9 @@ pub fn group_key(gid: &str) -> String {
         .to_ascii_uppercase()
 }
 
-pub fn skip_airplay_model(model: &str, manufacturer: &str) -> bool {
-    let model = model.to_ascii_lowercase();
-    let manufacturer = manufacturer.to_ascii_lowercase();
-    manufacturer.contains("sonos") || model.contains("one sl") || model.starts_with("mac")
+pub fn skip_airplay_model(model: &str, _manufacturer: &str) -> bool {
+    // Sonos exposes AirPlay as a separate selectable transport.
+    model.to_ascii_lowercase().starts_with("mac")
 }
 
 pub fn airplay_password_required(pw: &str) -> bool {
@@ -120,7 +119,7 @@ fn to_catalog(device: AirPlayDevice, member_count: u8, kind: &'static str) -> Ca
     }
 }
 
-/// OwnTone IDs win when names match, so Play still goes through the sidecar.
+/// Merge sidecar metadata without losing a directly discovered address.
 pub fn merge_owntone(mdns: &mut Vec<CatalogDevice>, owntone: Vec<CatalogDevice>) {
     for ot in owntone {
         let normalized_name = normalized_device_name(&ot.name);
@@ -330,6 +329,7 @@ pub fn spawn(
     catalog: std::sync::Arc<parking_lot::Mutex<Vec<CatalogDevice>>>,
     owntone_base: std::sync::Arc<parking_lot::Mutex<String>>,
     ws_tx: tokio::sync::broadcast::Sender<crate::events::WsEvent>,
+    sonos: std::sync::Arc<tokio::sync::Mutex<crate::sender::sonos::discovery::DeviceRegistry>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let owntone_http = crate::net::lan_http_client(Duration::from_millis(500));
@@ -337,6 +337,17 @@ pub fn spawn(
         loop {
             let raw = search_receivers(Duration::from_secs(2)).await;
             let mut found = receivers.apply_scan(raw);
+            let sonos = sonos.lock().await.list();
+            for device in &mut found {
+                if let Some(speaker) = sonos.iter().find(|s| s.ip.to_string() == device.address) {
+                    device.member_count = speaker.member_count;
+                    device.kind = if speaker.member_count > 1 {
+                        "pair"
+                    } else {
+                        "solo"
+                    };
+                }
+            }
             let url = owntone_base.lock().clone();
             if let Ok(owntone) =
                 crate::sender::airplay::fetch_owntone_outputs_with_client(&owntone_http, &url).await

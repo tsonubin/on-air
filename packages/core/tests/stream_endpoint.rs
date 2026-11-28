@@ -866,19 +866,19 @@ async fn sonos_stream_recovers_when_connected_reader_stalls() {
 }
 
 #[tokio::test]
-async fn sonos_stream_reader_recovers_after_broadcast_lag() {
+async fn sonos_stream_reader_reconnects_after_broadcast_lag_without_skipping_pcm() {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
-
-    let state = CoreState::new();
+    let state = CoreState::new_mock().await;
     let nonce = new_stream_nonce();
     make_live(&state, "sonos", "uuid:test", "Test", nonce.clone()).await;
     let audio_tx = state.audio_tx.clone();
-    let response = on_air_core::build_router(state)
+    let app = on_air_core::build_router(state);
+    let response = app
+        .clone()
         .oneshot(
-            Request::builder()
-                .uri(format!("/stream/{nonce}/audio.wav"))
+            Request::get(format!("/stream/{nonce}/audio.wav"))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -886,20 +886,30 @@ async fn sonos_stream_reader_recovers_after_broadcast_lag() {
         .unwrap();
     let mut stream = response.into_body().into_data_stream();
     assert!(stream.next().await.unwrap().unwrap().starts_with(b"RIFF"));
-
-    for sequence in 0u16..1000 {
+    for sequence in 0u16..4096 {
+        let [a, b] = sequence.to_le_bytes();
         audio_tx
-            .send(bytes::Bytes::copy_from_slice(&sequence.to_le_bytes()))
+            .send(bytes::Bytes::copy_from_slice(&[a, b, a, b]))
             .unwrap();
     }
-    // The next poll observes Lagged internally, skips stale data, and must
-    // advance to the retained tail rather than ending the HTTP body.
-    let recovered = tokio::time::timeout(std::time::Duration::from_millis(300), stream.next())
+    assert!(
+        stream.next().await.unwrap().is_err(),
+        "A lost PCM timeline must be reported, not silently skipped"
+    );
+    drop(stream);
+    let response = app
+        .oneshot(
+            Request::get(format!("/stream/{nonce}/audio.wav"))
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
-        .expect("lagged stream stalled instead of advancing")
-        .expect("lagged stream closed")
-        .expect("lagged stream read failed");
-    assert!(u16::from_le_bytes([recovered[0], recovered[1]]) > 0);
+        .unwrap();
+    let mut fresh = response.into_body().into_data_stream();
+    assert!(fresh.next().await.unwrap().unwrap().starts_with(b"RIFF"));
+    let pcm = bytes::Bytes::from_static(&[1, 2, 3, 4]);
+    audio_tx.send(pcm.clone()).unwrap();
+    assert_eq!(fresh.next().await.unwrap().unwrap(), pcm);
 }
 
 #[tokio::test]
@@ -932,4 +942,39 @@ async fn radio_wav_announces_stereo_l16() {
     // No audio was sent, so the next chunk is the silence fill.
     let silence = stream.next().await.unwrap().unwrap();
     assert_eq!(silence.len() % 4, 0, "silence fill is whole stereo frames");
+}
+
+#[tokio::test]
+async fn a_direct_sender_can_request_its_negotiated_pcm_rate() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    let state = CoreState::new_mock().await;
+    let nonce = new_stream_nonce();
+    make_live(&state, "airplay", "test", "Test", nonce.clone()).await;
+    let app = on_air_core::build_router(state);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/stream/{nonce}/audio.wav?sample_rate_hz=48000"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let header = body.next().await.unwrap().unwrap();
+    assert_eq!(
+        u32::from_le_bytes(header[24..28].try_into().unwrap()),
+        48000
+    );
+    let response = app
+        .oneshot(
+            Request::get(format!("/stream/{nonce}/audio.wav?sample_rate_hz=1"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
 }

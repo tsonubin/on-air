@@ -213,6 +213,8 @@ impl Default for Meter {
 pub struct Model {
     pub benchmark: Option<crate::api::AudioBenchmark>,
     pub buffer_choice_ms: u32,
+    pub custom_buffer_input: Option<String>,
+    pub meter_enabled: bool,
     pub connection: Connection,
     pub snapshot: Snapshot,
     pub pane: Pane,
@@ -263,6 +265,8 @@ impl Model {
         Model {
             benchmark: None,
             buffer_choice_ms: 0,
+            custom_buffer_input: None,
+            meter_enabled: false,
             connection: Connection::Connecting,
             snapshot: Snapshot::default(),
             pane: Pane::Sources,

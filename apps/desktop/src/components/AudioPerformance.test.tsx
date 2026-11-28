@@ -37,9 +37,21 @@ it("allows manual buffering without a benchmark", async () => {
   vi.mocked(setCaptureBuffer).mockResolvedValue();
   render(<AudioPerformance bufferMs={50} disabled={false} onApplied={vi.fn()} />);
   fireEvent.click(screen.getByText("Audio performance"));
-  fireEvent.change(screen.getByLabelText("Capture buffer"), { target: { value: "200" } });
+  fireEvent.change(screen.getByLabelText("Capture buffer"), { target: { value: "1000" } });
   expect(setCaptureBuffer).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Apply buffer" }));
-  await waitFor(() => expect(setCaptureBuffer).toHaveBeenCalledWith(expect.any(String), 200));
+  await waitFor(() => expect(setCaptureBuffer).toHaveBeenCalledWith(expect.any(String), 1000));
   expect(runAudioBenchmark).not.toHaveBeenCalled();
+});
+
+it("validates and applies a custom buffer without a benchmark", async () => {
+  vi.mocked(setCaptureBuffer).mockResolvedValue();
+  render(<AudioPerformance bufferMs={750} disabled={false} onApplied={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText("Capture buffer"), { target: { value: "custom" } });
+  const field = screen.getByLabelText("Custom buffer (ms)");
+  fireEvent.change(field, { target: { value: "10001" } });
+  expect(screen.getByRole("button", { name: "Apply buffer" })).toBeDisabled();
+  fireEvent.change(field, { target: { value: "1250" } });
+  fireEvent.click(screen.getByRole("button", { name: "Apply buffer" }));
+  await waitFor(() => expect(setCaptureBuffer).toHaveBeenCalledWith(expect.any(String), 1250));
 });

@@ -1,6 +1,6 @@
 use super::helper::PlaybackHelper;
 use crate::sender::airplay_mdns::CatalogDevice;
-use crate::sender::{AudioSender, SenderError};
+use crate::sender::{AudioSender, OutputFormat, SenderError};
 use reqwest::{Client, Url};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -26,7 +26,8 @@ pub const UV_ENV: &str = "ON_AIR_UV";
 
 static PYATV_LAUNCHER: OnceLock<Option<PyatvLauncher>> = OnceLock::new();
 
-/// OwnTone sidecar when present; otherwise pyatv RAOP to the receiver's IP.
+/// One direct, supervised RAOP session per discovered receiver. OwnTone is
+/// retained only for sidecar-only destinations with no LAN address.
 pub struct AirPlaySender {
     name: String,
     output_id: String,
@@ -38,6 +39,7 @@ pub struct AirPlaySender {
     active_backend: Option<ActiveBackend>,
     volume: u8,
     independent: bool,
+    buffer_ms: u32,
 }
 
 impl AirPlaySender {
@@ -57,6 +59,7 @@ impl AirPlaySender {
             active_backend: None,
             volume: 50,
             independent: false,
+            buffer_ms: on_air_api::DEFAULT_CAPTURE_BUFFER_MS,
         }
     }
 
@@ -70,6 +73,11 @@ impl AirPlaySender {
     /// one direct pyatv session each so changing one mix cannot replace another.
     pub fn with_independent_stream(mut self, independent: bool) -> Self {
         self.independent = independent;
+        self
+    }
+
+    pub fn with_capture_buffer(mut self, buffer_ms: u32) -> Self {
+        self.buffer_ms = on_air_api::effective_capture_buffer(buffer_ms);
         self
     }
 
@@ -201,11 +209,18 @@ impl AirPlaySender {
         let host = self.host.clone();
         let stream_url = self.stream_url.clone();
         let volume = self.volume;
-        let command =
-            tokio::task::spawn_blocking(move || pyatv_playback_command(&host, &stream_url, volume))
-                .await
-                .map_err(|e| SenderError::internal(format!("prepare AirPlay helper: {e}")))??;
-        self.child = Some(PlaybackHelper::start(command).await?);
+        let device_id = self.output_id.clone();
+        let buffer_ms = self.buffer_ms;
+        let command = tokio::task::spawn_blocking(move || {
+            pyatv_playback_command(&host, &stream_url, volume, &device_id, buffer_ms)
+        })
+        .await
+        .map_err(|e| SenderError::internal(format!("prepare AirPlay helper: {e}")))??;
+        self.child = Some(
+            PlaybackHelper::start(command)
+                .await?
+                .with_capture_buffer(buffer_ms),
+        );
         Ok(())
     }
 
@@ -241,7 +256,7 @@ fn pyatv_command() -> Result<Command, SenderError> {
                 "run",
                 "--offline",
                 "--with",
-                "pyatv",
+                "pyatv==0.18.0",
                 "--with",
                 "srptools<2",
                 "--python",
@@ -267,6 +282,7 @@ fn uv_candidates() -> Vec<String> {
         }
     }
     candidates.push("/usr/bin/uv".to_string());
+    candidates.push("/home/linuxbrew/.linuxbrew/bin/uv".to_string());
     if let Some(home) = std::env::var_os("HOME") {
         candidates.push(
             std::path::PathBuf::from(home)
@@ -291,7 +307,7 @@ fn detect_pyatv_launcher() -> Option<PyatvLauncher> {
 
 fn python_has_pyatv(bin: &str) -> bool {
     Command::new(bin)
-        .args(["-c", "import pyatv"])
+        .args(["-c", "import pyatv; from importlib.metadata import version; assert version('pyatv') == '0.18.0'"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -305,14 +321,14 @@ fn uv_has_cached_pyatv(bin: &str) -> bool {
             "run",
             "--offline",
             "--with",
-            "pyatv",
+            "pyatv==0.18.0",
             "--with",
             "srptools<2",
             "--python",
             "python3",
             "python3",
             "-c",
-            "import pyatv",
+            "import pyatv; from importlib.metadata import version; assert version('pyatv') == '0.18.0'",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -325,6 +341,8 @@ fn pyatv_playback_command(
     host: &str,
     stream_url: &str,
     volume: u8,
+    device_id: &str,
+    buffer_ms: u32,
 ) -> Result<Command, SenderError> {
     let mut cmd = pyatv_command()?;
     cmd.arg("-u")
@@ -332,6 +350,10 @@ fn pyatv_playback_command(
         .arg(include_str!("airplay_play.py"))
         .arg("--host")
         .arg(host)
+        .arg("--device-id")
+        .arg(device_id)
+        .arg("--buffer-ms")
+        .arg(buffer_ms.to_string())
         .arg("--url")
         .arg(stream_url)
         .arg("--volume")
@@ -345,6 +367,8 @@ impl AudioSender for AirPlaySender {
         if self.active_backend.is_some() {
             return Ok(());
         }
+        // A discovered receiver gets its own session. A global OwnTone queue
+        // must not silently replace another patchbay or exclusive stream.
         if !self.independent && self.owntone_reachable().await {
             self.start_owntone().await?;
             self.active_backend = Some(ActiveBackend::OwnTone);
@@ -421,6 +445,10 @@ impl AudioSender for AirPlaySender {
         Ok(())
     }
 
+    fn output_format(&self) -> Option<OutputFormat> {
+        self.child.as_ref().and_then(PlaybackHelper::output_format)
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -434,7 +462,7 @@ pub fn platform_mode() -> &'static str {
     if cfg!(target_os = "macos") {
         "avroute-picker"
     } else {
-        "owntone"
+        "direct"
     }
 }
 

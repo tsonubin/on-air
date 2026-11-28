@@ -204,7 +204,9 @@ pub fn update(model: &mut Model, msg: Msg) -> Vec<Cmd> {
         }
         Msg::Tick => vec![],
         Msg::Frame => {
-            step_meter(&mut model.meter);
+            if model.meter_enabled {
+                step_meter(&mut model.meter);
+            }
             if let Some(left) = model.refresh_in {
                 if left <= 1 {
                     model.refresh_in = None;
@@ -619,7 +621,7 @@ fn on_event(model: &mut Model, event: WsEvent) -> Vec<Cmd> {
                 .active_output
                 .as_ref()
                 .is_some_and(|active| active.is_live());
-            if model.locked() || !live {
+            if !model.meter_enabled || model.locked() || !live {
                 model.meter = Meter::default();
             } else {
                 let peak_db = level_db(peak);
@@ -682,6 +684,28 @@ fn on_key(model: &mut Model, key: KeyEvent) -> Vec<Cmd> {
     }
     match &mut model.modal {
         Modal::AudioCheck => {
+            if let Some(input) = &mut model.custom_buffer_input {
+                match key.code {
+                    KeyCode::Esc => model.custom_buffer_input = None,
+                    KeyCode::Backspace => {
+                        input.pop();
+                    }
+                    KeyCode::Char(c) if c.is_ascii_digit() && input.len() < 5 => input.push(c),
+                    KeyCode::Enter => {
+                        if let Ok(ms) = input.parse::<u32>() {
+                            if ms > 0 && on_air_api::valid_capture_buffer(ms) {
+                                model.buffer_choice_ms = ms;
+                                model.custom_buffer_input = None;
+                                model.error = None;
+                            } else {
+                                model.error = Some("Custom buffer must be 1–10000 ms".into());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                return vec![];
+            }
             return match key.code {
                 KeyCode::Esc | KeyCode::Char('t') => {
                     model.modal = Modal::None;
@@ -690,6 +714,10 @@ fn on_key(model: &mut Model, key: KeyEvent) -> Vec<Cmd> {
                 KeyCode::Enter if model.pending.is_none() => {
                     pending(model, LABEL_BENCHMARK, vec![Cmd::RunAudioCheck])
                 }
+                KeyCode::Char('c') if model.pending.is_none() => {
+                    model.custom_buffer_input = Some(String::new());
+                    vec![]
+                }
                 KeyCode::Char('a') if model.pending.is_none() => pending(
                     model,
                     LABEL_BUFFER,
@@ -697,7 +725,7 @@ fn on_key(model: &mut Model, key: KeyEvent) -> Vec<Cmd> {
                 ),
                 KeyCode::Left | KeyCode::Right if model.pending.is_none() => {
                     model.buffer_choice_ms = next_in_catalog(
-                        &[0, 50, 100, 200, 400],
+                        on_air_api::CAPTURE_BUFFER_PRESETS_MS,
                         model.buffer_choice_ms,
                         if key.code == KeyCode::Right { 1 } else { -1 },
                     )
@@ -873,6 +901,11 @@ fn on_key(model: &mut Model, key: KeyEvent) -> Vec<Cmd> {
             return vec![];
         }
         Action::AudioCheck => return open_audio_check(model),
+        Action::ToggleMeter => {
+            model.meter_enabled = !model.meter_enabled;
+            model.meter = Meter::default();
+            return vec![];
+        }
         Action::Monitor => {
             let enabled = !model.service_on();
             model.pending = Some(Pending {
@@ -958,6 +991,7 @@ fn on_key(model: &mut Model, key: KeyEvent) -> Vec<Cmd> {
         | Action::Status
         | Action::Firewall
         | Action::AudioCheck
+        | Action::ToggleMeter
         | Action::Monitor
         | Action::Autostart => {
             unreachable!("handled above")

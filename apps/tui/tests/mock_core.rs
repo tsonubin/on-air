@@ -131,7 +131,7 @@ async fn a_snapshot_loads_every_part_from_the_mock_core() {
     let expected_mode = if cfg!(target_os = "macos") {
         "avroute-picker"
     } else {
-        "owntone"
+        "direct"
     };
     assert_eq!(snap.airplay_mode.as_deref(), Some(expected_mode));
 }

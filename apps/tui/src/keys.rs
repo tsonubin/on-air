@@ -36,6 +36,7 @@ pub enum Action {
     RestartService,
     Firewall,
     AudioCheck,
+    ToggleMeter,
     Help,
     Back,
     Quit,
@@ -160,6 +161,11 @@ pub const KEYS: &[Binding] = &[
         help: "Audio check and capture buffer settings",
     },
     Binding {
+        keys: "v",
+        action: Action::ToggleMeter,
+        help: "Signal meter on / off (off by default)",
+    },
+    Binding {
         keys: "Esc",
         action: Action::Back,
         help: "Close, dismiss the error or notice",
@@ -224,6 +230,7 @@ pub fn action_for(key: &KeyEvent) -> Option<Action> {
             'R' => Action::RestartService,
             'f' => Action::Firewall,
             't' => Action::AudioCheck,
+            'v' => Action::ToggleMeter,
             '?' => Action::Help,
             'q' => Action::Quit,
             _ => return None,
@@ -252,7 +259,11 @@ mod tests {
         );
         assert_eq!(action_for(&press(KeyCode::Char('s'))), None);
         assert_eq!(action_for(&press(KeyCode::Char('z'))), None);
-        assert_eq!(KEYS.len(), 24);
+        assert_eq!(KEYS.len(), 25);
+        assert_eq!(
+            action_for(&press(KeyCode::Char('v'))),
+            Some(Action::ToggleMeter)
+        );
         assert_eq!(action_for(&press(KeyCode::Char('L'))), Some(Action::FineUp));
         assert_eq!(
             action_for(&press(KeyCode::Char('H'))),

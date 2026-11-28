@@ -221,6 +221,20 @@ fn volume_section(model: &Model, frame: &mut Frame, area: Rect, hits: &mut HitMa
         );
     }
     let signal_row = area.height.saturating_sub(3);
+    if !model.meter_enabled {
+        put(
+            frame,
+            area,
+            x,
+            signal_row,
+            width,
+            Line::styled(
+                "Meter off · v to enable",
+                locked_style(model, Style::new().dim()),
+            ),
+        );
+        return;
+    }
     put(
         frame,
         area,

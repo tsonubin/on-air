@@ -32,10 +32,20 @@ pub async fn firewall(client: &Client, allow: bool) -> Result<String, ClientErro
 }
 
 pub fn benchmark_text(report: &crate::api::AudioBenchmark) -> String {
-    format!("Audio check: {} → {} Hz\nPipeline p95: {:.1} ms; scheduler p95: {:.1} ms\nWorst round trip: {:.1} ms\nRecommended capture buffer: {} ms (3× timing margin + one audio quantum)\n{}\nRun during your usual workload. This does not measure USB capture errors or network/speaker buffering.",
+    let mut summary = format!("Audio check: {} → {} Hz\nPipeline p95: {:.1} ms; scheduler p95: {:.1} ms\nWorst round trip: {:.1} ms\nDSP headroom buffer: {} ms (capacity estimate only; 3× timing margin + one audio quantum)\n{}\nRun during your usual workload. This does not measure USB capture errors or network/speaker buffering.",
         report.input_hz, report.output_hz, report.pipeline_p95_ms, report.scheduler_p95_ms,
         report.worst_case_ms, report.recommended_buffer_ms,
-        if report.within_buffer_budget { "System priority stays unchanged." } else { "Measured stalls exceed the available buffer budget. Reduce load or sample rate and retry." })
+        if report.within_buffer_budget { "System priority stays unchanged." } else { "Measured stalls exceed the available buffer budget. Reduce load or sample rate and retry." });
+    if report.live_paths.is_empty() {
+        summary.push_str("\nNo active capture observed: DSP-only check, not a playback test.");
+    }
+    for path in &report.live_paths {
+        summary.push_str(&format!("\n{} → {} ({:.1} s): {} PCM frames, longest gap {:.0} ms, {} radio drops, {} stream chunks. {}",
+            path.input, path.output.as_deref().unwrap_or("no output"), path.duration_ms as f64 / 1000.0,
+            path.pcm_frames, path.max_gap_ms, path.stream_lagged_chunks, path.stream_chunks,
+            if path.issues.is_empty() { "No interruption observed during this window.".into() } else { path.issues.join("; ") }));
+    }
+    summary
 }
 
 pub async fn audio(
@@ -63,7 +73,7 @@ pub async fn audio(
     Ok(if json {
         format!("{{\"capture_buffer_ms\":{buffer}}}")
     } else if buffer == 0 {
-        "Capture buffer: system default".into()
+        "Capture buffer: default (500 ms)".into()
     } else {
         format!("Requested capture buffer: {buffer} ms")
     })

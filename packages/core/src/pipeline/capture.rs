@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 const F32_FRAME_BYTES: usize = 4 * PIPELINE_CHANNELS;
 
 /// PipeWire capture latency when the user selects the default buffer.
-pub(crate) const DEFAULT_PULSE_BUFFER_MS: u32 = 50;
+pub(crate) const DEFAULT_PULSE_BUFFER_MS: u32 = on_air_api::DEFAULT_CAPTURE_BUFFER_MS;
 
 /// The left and right of one captured frame: a mono frame feeds both sides,
 /// and a surround frame keeps its front pair. Panics on an empty frame.
@@ -358,9 +358,7 @@ pub fn capture_buffer_size(
     buffer_ms: u32,
     supported: &cpal::SupportedBufferSize,
 ) -> cpal::BufferSize {
-    if buffer_ms == 0 {
-        return cpal::BufferSize::Default;
-    }
+    let buffer_ms = on_air_api::effective_capture_buffer(buffer_ms);
     let frames =
         ((u64::from(rate) * u64::from(buffer_ms) / 1000).min(u64::from(u32::MAX)) as u32).max(1);
     match supported {

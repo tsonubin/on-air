@@ -53,7 +53,8 @@ building from source, is in [INSTALL.md](INSTALL.md).
 
 On Omarchy 4 the native panel provides routing and device defaults. The terminal
 UI also provides EQ, CD transport and sample-rate controls. `?` shows its keys;
-`R` restarts the local core service and reconnects the TUI. The full key and
+`R` restarts the local core service and reconnects the TUI. Press `t` for the
+audio check and buffer controls; `v` toggles the optional signal meter (off by default). The full key and
 mouse tables, the launcher entry, hotkey, menu rows and bar
 module are in [docs/omarchy.md](docs/omarchy.md). From a shell:
 
@@ -63,6 +64,8 @@ on-air monitor on|off|toggle        # audio capture and streaming; the service k
 on-air service start|stop|restart   # the on-air-core systemd user service
 on-air status [--json]              # what is running and where
 on-air bar                          # one Waybar-style JSON line for a bar module
+on-air audio check                  # DSP capacity + live audio-path observations
+on-air audio buffer 1000            # default is 500 ms; presets 500/1000/2000 or custom
 ```
 
 On macOS and Windows the tray app does the same: closing the window hides
@@ -86,8 +89,14 @@ phone are all clients of it and own no playback. Remote clients pair with
 a PIN and then a bearer token; the local desktop is trusted by origin.
 
 The output session owns readiness, failure reporting and cleanup. Sonos must
-begin fetching its stream, and a direct AirPlay helper must advance its
-playhead, before the session reports live playback. A helper or PCM worker
+begin fetching its stream; a direct AirPlay helper must send audio packets
+and receive a control-channel response before the session reports live playback.
+AirPlay sessions use stable device identity, load saved pyatv pairing, and
+monitor both packet progress and receiver reachability throughout playback.
+A bounded asynchronous PCM reader consumes the live WAV at the receiver's
+requested rate without file decoding or EOF metadata scans. Receiver ownership
+is shared across Sonos and AirPlay, preventing two routes from competing for
+the same speaker. A helper or PCM worker
 that exits later changes the output to failed with a diagnostic shared by
 the clients. Direct AirPlay timing/control uses UDP ports 48000–48127, with
 a distinct port pair for each concurrent session.

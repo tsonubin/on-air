@@ -4,7 +4,7 @@
 
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream};
 use futures_util::StreamExt;
-use on_air_tui::client::{spawn_events, Client, DEFAULT_BASE};
+use on_air_tui::client::{spawn_events_with_meter, Client, DEFAULT_BASE};
 use on_air_tui::model::Model;
 use on_air_tui::service::{self, ServiceVerb};
 use on_air_tui::theme::Theme;
@@ -23,7 +23,7 @@ const USAGE: &str = "usage: on-air [--base URL]                 the terminal UI
        on-air monitor on|off|toggle        turn LAN audio capture and streaming on or off
        on-air service start|stop|restart   control the on-air-core systemd user service
        on-air audio check [--json]         benchmark audio and recommend a buffer
-       on-air audio buffer [default|50|100|200|400]  read or set capture buffering
+       on-air audio buffer [default|500|1000|2000|MS]  read or set capture buffering
        on-air firewall [allow]            show firewall help or authorize a scoped repair
        on-air --version | --help
 
@@ -112,13 +112,15 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, String> {
                 value.parse::<u32>().ok()
             };
             match buffer {
-                Some(value @ (0 | 50 | 100 | 200 | 400)) => Ok(Invocation::Audio {
+                Some(value) if on_air_api::valid_capture_buffer(value) => Ok(Invocation::Audio {
                     base,
                     action: "buffer".into(),
                     value: Some(value),
                     json,
                 }),
-                _ => Err("buffer must be default, 50, 100, 200 or 400 ms".into()),
+                _ => Err(
+                    "buffer must be default (500 ms) or a whole number from 1 to 10000 ms".into(),
+                ),
             }
         }
         ["monitor", arg @ ("on" | "off" | "toggle")] => Ok(Invocation::Monitor {
@@ -218,7 +220,8 @@ async fn run_tui(client: Client) {
 
     let (msg_tx, mut msg_rx) = mpsc::unbounded_channel::<Msg>();
     let (ws_tx, mut ws_rx) = mpsc::unbounded_channel();
-    let events = spawn_events(client.base(), ws_tx);
+    let (meter_tx, meter_rx) = tokio::sync::watch::channel(false);
+    let events = spawn_events_with_meter(client.base(), ws_tx, meter_rx);
     let mut keys = EventStream::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -227,6 +230,14 @@ async fn run_tui(client: Client) {
 
     let dispatch = |model: &mut Model, msg: Msg| -> bool {
         let cmds = update(model, msg);
+        meter_tx.send_if_modified(|enabled| {
+            if *enabled == model.meter_enabled {
+                false
+            } else {
+                *enabled = model.meter_enabled;
+                true
+            }
+        });
         let quit = cmds.contains(&Cmd::Quit);
         for cmd in cmds {
             if cmd == Cmd::Quit {

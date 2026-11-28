@@ -1,7 +1,7 @@
 //! A playback subprocess: readiness, bounded diagnostics, liveness and teardown
 //! belong to one lifetime. Spawning a process never proves playback is ready.
 
-use super::SenderError;
+use super::{OutputFormat, SenderError};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::process::Stdio;
@@ -13,11 +13,20 @@ use tokio::sync::oneshot;
 
 const READY: &str = "ON_AIR_READY";
 const START_TIMEOUT: Duration = Duration::from_secs(30);
+const PROGRESS_TIMEOUT: Duration = Duration::from_secs(6);
+
+struct Progress {
+    frames: u64,
+    sample_rate: Option<u32>,
+    last_at: std::time::Instant,
+}
 
 pub(super) struct PlaybackHelper {
     child: Child,
     diagnostics: Arc<Mutex<VecDeque<String>>>,
     readers: Vec<tokio::task::JoinHandle<()>>,
+    progress: Arc<Mutex<Progress>>,
+    progress_timeout: Duration,
 }
 
 impl PlaybackHelper {
@@ -45,14 +54,37 @@ impl PlaybackHelper {
             .map_err(|e| SenderError::transport(format!("start AirPlay helper: {e}")))?;
         let diagnostics = Arc::new(Mutex::new(VecDeque::new()));
         let (ready_tx, ready_rx) = oneshot::channel();
+        let progress = Arc::new(Mutex::new(Progress {
+            frames: 0,
+            sample_rate: None,
+            last_at: std::time::Instant::now(),
+        }));
+        let evidence = progress.clone();
         let stdout = child.stdout.take().expect("piped helper stdout");
         let stdout_task = tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             let mut ready_tx = Some(ready_tx);
             while let Ok(Some(line)) = lines.next_line().await {
                 if line == READY {
+                    evidence.lock().last_at = std::time::Instant::now();
                     if let Some(tx) = ready_tx.take() {
                         let _ = tx.send(());
+                    }
+                } else if let Some(rate) = line
+                    .strip_prefix("ON_AIR_FORMAT ")
+                    .and_then(|n| n.parse::<u32>().ok())
+                {
+                    if crate::dsp::rates::STANDARD_RATES_HZ.contains(&rate) {
+                        evidence.lock().sample_rate = Some(rate);
+                    }
+                } else if let Some(frames) = line
+                    .strip_prefix("ON_AIR_PROGRESS ")
+                    .and_then(|n| n.parse::<u64>().ok())
+                {
+                    let mut evidence = evidence.lock();
+                    if frames > evidence.frames {
+                        evidence.frames = frames;
+                        evidence.last_at = std::time::Instant::now();
                     }
                 } else {
                     eprintln!("AirPlay: {line}");
@@ -76,6 +108,8 @@ impl PlaybackHelper {
             child,
             diagnostics,
             readers: vec![stdout_task, stderr_task],
+            progress,
+            progress_timeout: PROGRESS_TIMEOUT,
         };
         let outcome = tokio::select! {
             ready = ready_rx => ready.map_err(|_| "helper exited before playback was ready".to_string()),
@@ -93,6 +127,23 @@ impl PlaybackHelper {
         }
     }
 
+    pub fn output_format(&self) -> Option<OutputFormat> {
+        self.progress
+            .lock()
+            .sample_rate
+            .map(|sample_rate_hz| OutputFormat {
+                sample_rate_hz,
+                supported_hz: vec![sample_rate_hz],
+            })
+    }
+
+    pub fn with_capture_buffer(mut self, buffer_ms: u32) -> Self {
+        self.progress_timeout = PROGRESS_TIMEOUT.max(Duration::from_millis(
+            u64::from(on_air_api::effective_capture_buffer(buffer_ms)) * 3 + 1000,
+        ));
+        self
+    }
+
     fn failure(&self, reason: &str) -> SenderError {
         let errors = self.diagnostics.lock();
         let detail = errors.back().map(String::as_str).unwrap_or(reason);
@@ -101,7 +152,10 @@ impl PlaybackHelper {
 
     pub fn check_health(&mut self) -> Result<(), SenderError> {
         match self.child.try_wait() {
-            Ok(None) => Ok(()),
+            Ok(None) if self.progress.lock().last_at.elapsed() < self.progress_timeout => Ok(()),
+            Ok(None) => Err(SenderError::transport(
+                "AirPlay stopped reporting audio and receiver progress; reconnect the output",
+            )),
             Ok(Some(status)) => Err(self.failure(&format!("helper exited: {status}"))),
             Err(error) => Err(SenderError::internal(format!(
                 "check AirPlay helper: {error}"
@@ -197,11 +251,26 @@ mod tests {
         let mut helper = PlaybackHelper::start(command).await.unwrap();
         helper.set_volume(37).await.unwrap();
         helper.check_health().unwrap();
+        assert_eq!(helper.output_format().unwrap().sample_rate_hz, 48000);
         helper.stop().await.unwrap();
         assert!(
             helper.child.try_wait().unwrap().unwrap().success(),
             "the actual helper must stop gracefully"
         );
+    }
+
+    #[tokio::test]
+    async fn a_running_helper_with_stale_progress_is_not_healthy() {
+        let mut helper = PlaybackHelper::start(python("print('ON_AIR_READY'); input()"))
+            .await
+            .unwrap();
+        helper.progress.lock().last_at = std::time::Instant::now() - Duration::from_secs(7);
+        assert!(helper
+            .check_health()
+            .unwrap_err()
+            .to_string()
+            .contains("stopped reporting"));
+        helper.stop().await.unwrap();
     }
 
     #[tokio::test]

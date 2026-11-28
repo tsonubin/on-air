@@ -44,3 +44,9 @@ Elm-style: a model, a pure update function, a pure view, and I/O at the edges.
 Colors are the terminal's sixteen ANSI colors on a `Reset` background, so
 every Omarchy theme and its terminal transparency apply unchanged; the only
 extra color is the theme's accent.
+
+Audio diagnostics: press `t` for the live path check and capture buffering,
+or run `on-air audio check`. The default is 500 ms; presets are 500, 1000,
+2000 ms, with custom 1–10000 ms values (`c` in the dialog, or
+`on-air audio buffer 750`). Press `a` to apply a selected buffer. The signal
+meter is off by default; `v` toggles it and its event subscription.

@@ -15,6 +15,17 @@ Notable changes to on-air. The format follows
 
 ### Changed
 
+- Audio capture defaults to 500 ms, with 500/1000/2000 ms presets and custom
+  1–10000 ms values across clients. Live patchbay captures follow changes.
+- AirPlay uses independent supervised sessions for discovered receivers,
+  asynchronous live PCM instead of a file decoder, negotiated stream rates,
+  saved pyatv pairing and receiver/control progress checks. Sonos AirPlay is
+  discoverable alongside its native transport; one receiver cannot be owned
+  by two on-air sessions at once.
+- Audio checks now distinguish the DSP capacity estimate from passive live
+  capture/output observations. The TUI signal meter is optional and off by
+  default (`v`), with a separate event subscription.
+
 - Phone remote: the mixer is one LED faceplate, with a display window for
   the source, speaker and status, a fader for volume, keys for source,
   speaker, EQ and format, and five vertical EQ faders. The Sound menu is

@@ -53,7 +53,7 @@ export async function runAudioBenchmark(
     "/api/audio/benchmark",
     { method: "POST", headers: authHeaders(token) },
     opts,
-    15_000,
+    SLOW_REQUEST_TIMEOUT_MS,
   );
 }
 

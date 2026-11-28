@@ -276,6 +276,7 @@ Click `[r Refresh]` in the Destination pane or press `r` to reload devices and s
 | `R` | Restart the local core service and reconnect (also available in Status) |
 | `f` | Firewall help when UFW is blocking LAN audio |
 | `t` | Audio check and capture buffer settings |
+| `v` | Signal meter on/off (off by default) |
 | `?` | This help |
 | `Esc` | Close, dismiss the error or notice |
 | `q / Ctrl-C` | Quit; the service keeps running |
@@ -288,25 +289,36 @@ the remote app, or press `t` in the TUI. The CLI offers the same controls:
 ```bash
 on-air audio check
 on-air audio check --json
-on-air audio buffer 100
-on-air audio buffer default
+on-air audio buffer 1000
+on-air audio buffer 750      # custom whole milliseconds, 1–10000
+on-air audio buffer default  # 500 ms
 ```
 
-Run the short check during your usual workload. It sends synthetic samples
-through an isolated copy of the real EQ, metering and rate-conversion path,
-and measures pipeline round trips and scheduler delays. Playback continues.
-The recommendation includes three times the observed worst timing plus one
-audio quantum, rounded up to 50, 100, 200 or 400 ms. This provides timing
-headroom for other work without changing process priority or reserving CPU.
-If the measured stalls exceed the available buffer budget, the result says
-so rather than claiming that a larger buffer will fix them.
+The default requested capture buffer is **500 ms**. Presets are 500, 1000
+and 2000 ms; custom values from 1–10000 ms are accepted. Zero in saved
+settings means the 500 ms default. Existing explicit values remain valid.
+The driver may clamp a request to its supported range.
 
-Checking never applies a setting. Use **Apply recommendation**, select a
-capture buffer manually, or run `on-air audio buffer N`. The setting is
-saved on the host and shared across clients. In the TUI, left/right selects
-a buffer and `a` applies it. Larger buffers trade more capture delay for
-tolerance of scheduling stalls; actual sizes depend on the audio driver.
-The check does not measure USB capture errors or network/speaker buffering.
+Run the check while audio is playing under your usual workload. It passively
+observes every active exclusive and patchbay PCM path for at least five
+seconds (three capture batches for larger custom values), reporting delivered
+frames, the longest PCM gap, radio-reader drops and output failures. A separate
+short synthetic DSP probe measures pipeline round trips and scheduling delays.
+If no capture is active, the report explicitly labels the result DSP-only.
+
+The DSP estimate includes three times the observed worst timing plus one
+audio quantum, rounded up to 500, 1000 or 2000 ms. It is a headroom estimate,
+not a measurement of network or speaker latency. Observing no interruption
+in a short window does not prove that a path never stutters. Neither check
+measures audible output, acoustic delay or hardware capture errors.
+
+Checking never changes settings or takes over a speaker. Apply a recommendation
+explicitly, select a preset, or enter a custom buffer. In the TUI, left/right
+selects a preset, `c` enters custom milliseconds, and `a` applies the selection.
+The setting is saved and applied to active exclusive and patchbay captures;
+AirPlay sessions restart to apply the new stall tolerance. Larger buffers add
+delay in exchange for tolerance of scheduling stalls. The TUI meter is off by
+default; `v` enables it and requests meter events only while enabled.
 
 ### UFW blocking LAN audio
 

@@ -40,7 +40,7 @@ impl Default for SavedSettings {
 
 impl SavedSettings {
     fn normalized(mut self) -> Self {
-        if !crate::audio_benchmark::BUFFER_OPTIONS_MS.contains(&self.capture_buffer_ms) {
+        if !on_air_api::valid_capture_buffer(self.capture_buffer_ms) {
             self.capture_buffer_ms = 0;
         }
         self.active_input = self.active_input.filter(|name| !name.trim().is_empty());

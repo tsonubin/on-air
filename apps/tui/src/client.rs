@@ -12,7 +12,7 @@ use crate::api::{
 use crate::error_copy;
 use crate::model::{MixerControl, Snapshot};
 use crate::update::{self, Cmd, Msg};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -80,7 +80,16 @@ pub enum Incoming {
 /// with a `type` this client does not know arrive as `WsEvent::Unknown`.
 /// The task never ends on its own; abort the handle to stop it.
 pub fn spawn_events(base: &str, tx: UnboundedSender<Incoming>) -> tokio::task::JoinHandle<()> {
-    let url = ws_url(base);
+    let (_meter_tx, meter_rx) = tokio::sync::watch::channel(true);
+    spawn_events_with_meter(base, tx, meter_rx)
+}
+
+pub fn spawn_events_with_meter(
+    base: &str,
+    tx: UnboundedSender<Incoming>,
+    mut meter: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let base_url = ws_url(base);
     tokio::spawn(async move {
         let mut attempt: u32 = 0;
         let mut rng = Xorshift::seeded(std::process::id() as u64 ^ 0x9E37_79B9_7F4A_7C15);
@@ -91,6 +100,7 @@ pub fn spawn_events(base: &str, tx: UnboundedSender<Incoming>) -> tokio::task::J
             return;
         }
         loop {
+            let url = format!("{base_url}?meter={}", *meter.borrow_and_update());
             if let Ok((mut socket, _)) = tokio_tungstenite::connect_async(&url).await {
                 {
                     attempt = 0;
@@ -98,7 +108,15 @@ pub fn spawn_events(base: &str, tx: UnboundedSender<Incoming>) -> tokio::task::J
                         return;
                     }
                     loop {
-                        let frame = tokio::time::timeout(STALL, socket.next()).await;
+                        let frame = tokio::select! {
+                            frame = tokio::time::timeout(STALL, socket.next()) => frame,
+                            Ok(()) = meter.changed() => {
+                                let enabled = *meter.borrow_and_update();
+                                let command = json!({"type":"SetMeter","enabled":enabled}).to_string();
+                                if socket.send(Message::Text(command.into())).await.is_err() { break; }
+                                continue;
+                            }
+                        };
                         match frame {
                             Ok(Some(Ok(Message::Text(text)))) => {
                                 match serde_json::from_str::<WsEvent>(&text) {
@@ -478,7 +496,7 @@ impl Client {
             Method::POST,
             "/api/audio/benchmark",
             json!({}),
-            Duration::from_secs(15),
+            SLOW_TIMEOUT,
         )
         .await
     }

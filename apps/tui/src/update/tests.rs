@@ -19,6 +19,7 @@ fn output(id: &str, name: &str, transport: &str, needs_pair: bool, paired: bool)
 
 fn model_with_mock_snapshot() -> Model {
     let mut model = Model::new();
+    model.meter_enabled = true;
     model.snapshot = Snapshot {
         status: Some(StatusResponse {
             status: "ok".into(),
@@ -1023,14 +1024,15 @@ fn audio_check_recommends_without_applying_and_manual_selection_requires_a() {
         worst_case_ms: 25.0,
         recommended_buffer_ms: 100,
         within_buffer_budget: true,
+        live_paths: Vec::new(),
     };
     assert!(update(&mut m, Msg::Benchmark(Ok(report))).is_empty());
     assert_eq!(m.buffer_choice_ms, 100);
     assert_eq!(update(&mut m, key('a')), vec![Cmd::SetCaptureBuffer(100)]);
     update(&mut m, done(LABEL_BUFFER, Ok(())));
     assert!(update(&mut m, code(KeyCode::Right)).is_empty());
-    assert_eq!(m.buffer_choice_ms, 200);
-    assert_eq!(update(&mut m, key('a')), vec![Cmd::SetCaptureBuffer(200)]);
+    assert_eq!(m.buffer_choice_ms, 500);
+    assert_eq!(update(&mut m, key('a')), vec![Cmd::SetCaptureBuffer(500)]);
 }
 
 #[test]
@@ -2144,4 +2146,27 @@ fn a_failed_output_snapshot_explains_the_receiver_failure() {
         model.error.as_deref(),
         Some("AirPlay playback failed: receiver disconnected")
     );
+}
+
+#[test]
+fn the_signal_meter_is_opt_in_and_can_be_toggled() {
+    let mut m = Model::new();
+    assert!(!m.meter_enabled);
+    update(&mut m, key('v'));
+    assert!(m.meter_enabled);
+    update(&mut m, key('v'));
+    assert!(!m.meter_enabled);
+}
+
+#[test]
+fn custom_buffer_entry_is_explicitly_applied() {
+    let mut m = model_with_mock_snapshot();
+    update(&mut m, key('t'));
+    update(&mut m, key('c'));
+    for ch in "1250".chars() {
+        update(&mut m, key(ch));
+    }
+    assert!(update(&mut m, code(KeyCode::Enter)).is_empty());
+    assert_eq!(m.buffer_choice_ms, 1250);
+    assert_eq!(update(&mut m, key('a')), vec![Cmd::SetCaptureBuffer(1250)]);
 }

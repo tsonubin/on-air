@@ -115,6 +115,30 @@ struct Built {
     stream_nonce: Option<String>,
 }
 
+async fn receiver_key(state: &CoreState, transport: &str, id: &str) -> String {
+    let address = match transport {
+        "sonos" => state
+            .sonos
+            .lock()
+            .await
+            .list()
+            .into_iter()
+            .find(|device| device.usn == id)
+            .map(|device| device.ip),
+        "airplay" => state
+            .airplay
+            .lock()
+            .iter()
+            .find(|device| device.id == id)
+            .and_then(|device| device.address.parse::<std::net::IpAddr>().ok()),
+        _ => None,
+    };
+    match address {
+        Some(ip) => format!("network:{ip}"),
+        None => format!("{transport}:{id}"),
+    }
+}
+
 pub async fn activate(
     state: &CoreState,
     transport: &str,
@@ -149,9 +173,13 @@ pub async fn activate(
         "local" => build_local(state, device_id).await?,
         _ => return Err(ActivateError::UnknownTransport(transport.to_string())),
     };
+    let sender = state.receiver_leases.wrap(
+        receiver_key(state, transport, device_id).await,
+        built.sender,
+    );
     let result = state
         .output()
-        .activate(built.sender, Some(built.identity), built.stream_nonce)
+        .activate(sender, Some(built.identity), built.stream_nonce)
         .await;
     if transport == "bluetooth" {
         state.invalidate_bluetooth_cache().await;
@@ -259,8 +287,13 @@ fn build_airplay(state: &CoreState, device_id: &str) -> Result<Built, ActivateEr
     Ok(Built {
         sender: Box::new(
             AirPlaySender::new(device.name, device.id, base)
+                .with_independent_stream(state.patchbay_endpoint || !device.address.is_empty())
                 .with_radio(url, device.address)
-                .with_independent_stream(state.patchbay_endpoint),
+                .with_capture_buffer(
+                    state
+                        .capture_buffer_ms
+                        .load(std::sync::atomic::Ordering::Acquire),
+                ),
         ),
         identity,
         stream_nonce: Some(nonce),

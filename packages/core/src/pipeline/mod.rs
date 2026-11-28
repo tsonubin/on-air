@@ -5,7 +5,7 @@ use crate::events::WsEvent;
 use bytes::Bytes;
 use parking_lot::Mutex;
 use ringbuf::{traits::*, HeapCons, HeapProd, HeapRb};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -69,6 +69,7 @@ pub fn spawn_processing_task(
             eq_gains_db,
             audio_tx,
             ws_tx,
+            progress: Arc::new(AtomicU64::new(0)),
         },
         None,
         None,
@@ -85,6 +86,7 @@ pub struct ProcessingOutputs {
     pub eq_gains_db: Arc<Mutex<[f32; 5]>>,
     pub audio_tx: broadcast::Sender<Bytes>,
     pub ws_tx: broadcast::Sender<WsEvent>,
+    pub progress: Arc<AtomicU64>,
 }
 
 /// Like [`spawn_processing_task`], but a panic inside the thread is caught
@@ -136,6 +138,7 @@ fn process_until_stopped(
         eq_gains_db,
         audio_tx,
         ws_tx,
+        progress,
     } = outputs;
     let mut eq = GraphicEq::new(rates.input_hz as f32, PIPELINE_CHANNELS);
     let mut resampler = (rates.input_hz != rates.output_hz)
@@ -159,6 +162,7 @@ fn process_until_stopped(
             }
         }
 
+        progress.fetch_add(1, Ordering::Relaxed);
         if let Some(stage) = stage.as_mut() {
             stage(&mut chunk);
         }

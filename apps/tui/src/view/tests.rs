@@ -26,6 +26,7 @@ fn output(id: &str, name: &str, transport: &str, needs_pair: bool, paired: bool)
 
 fn model() -> Model {
     let mut model = Model::new();
+    model.meter_enabled = true;
     model.connection = Connection::Open;
     model.snapshot = Snapshot {
         status: Some(StatusResponse {

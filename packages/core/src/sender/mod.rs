@@ -5,6 +5,7 @@ pub mod airplay;
 pub mod airplay_mdns;
 pub mod bluetooth;
 mod helper;
+pub(crate) mod lease;
 pub mod local;
 pub mod sonos;
 

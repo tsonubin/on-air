@@ -129,6 +129,7 @@ struct Inner {
     /// Mute laptop speakers while a remote output is live. Off in mock mode.
     manage_local_sink: AtomicBool,
     supervision_generation: AtomicU64,
+    input_health: SyncMutex<Option<crate::pipeline::InputSession>>,
     #[cfg(test)]
     after_starting: SyncMutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
@@ -150,6 +151,7 @@ impl OutputSession {
                 output_rate_hz,
                 manage_local_sink: AtomicBool::new(true),
                 supervision_generation: AtomicU64::new(0),
+                input_health: SyncMutex::new(None),
                 #[cfg(test)]
                 after_starting: SyncMutex::new(None),
             }),
@@ -425,9 +427,13 @@ impl OutputSession {
         self.supervise();
     }
 
-    /// Watch the sender owned by this activation. A weak reference avoids
-    /// keeping closed patchbay sessions alive; the generation prevents an
-    /// old watcher from observing a replacement sender on the same device.
+    /// Include capture failures in the output's health verdict.
+    pub(crate) fn watch_input(&self, input: crate::pipeline::InputSession) {
+        *self.inner.input_health.lock() = Some(input);
+    }
+
+    /// Watch the owned sender through a weak reference; generation prevents
+    /// a previous watcher from failing its replacement.
     fn supervise(&self) {
         let generation = self
             .inner
@@ -445,7 +451,17 @@ impl OutputSession {
                     return;
                 }
                 let error = match &mut *state {
-                    OutputState::Live { sender, .. } => sender.check_health().err(),
+                    OutputState::Live { sender, .. } => {
+                        let input_error = session
+                            .inner
+                            .input_health
+                            .lock()
+                            .as_ref()
+                            .and_then(|input| input.snapshot().error);
+                        input_error
+                            .map(SenderError::transport)
+                            .or_else(|| sender.check_health().err())
+                    }
                     _ => return,
                 };
                 if let Some(error) = error {
@@ -465,6 +481,14 @@ impl OutputSession {
                             error: error.to_string(),
                         },
                     );
+                    // Publish failure before teardown, then release receiver resources.
+                    // A dead source must not keep a network sender streaming padding.
+                    if let OutputState::Failed { sender, error, .. } = &mut *state {
+                        if let Err(cleanup) = sender.stop().await {
+                            *error = format!("{error}; stopping failed output: {cleanup}");
+                        }
+                    }
+                    session.publish(&state);
                     session.restore_local_sink().await;
                     session.emit(&failed_identity, false);
                     return;
@@ -643,7 +667,10 @@ mod tests {
         ));
         session.deactivate().await.unwrap();
         assert_eq!(session.snapshot(), OutputSnapshot::default());
-        assert_eq!(*log.lock().await, ["AirPlay:start", "AirPlay:stop"]);
+        assert_eq!(
+            *log.lock().await,
+            ["AirPlay:start", "AirPlay:stop", "AirPlay:stop"]
+        );
     }
 
     #[tokio::test]

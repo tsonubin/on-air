@@ -38,7 +38,7 @@ export type InputBackend =
   | "cpal-default";
 
 /** AirPlay integration strategy (`airplay::platform_mode`). */
-export type AirPlayMode = "avroute-picker" | "owntone";
+export type AirPlayMode = "avroute-picker" | "direct" | "owntone";
 
 export type CdAction = "play" | "pause" | "next" | "prev" | "seek" | "goto" | "eject";
 
@@ -96,7 +96,7 @@ export interface StatusResponse {
    */
   lan_addresses?: string[];
   firewall_warning?: FirewallWarning;
-  /** Requested capture buffer; 0 uses the backend default. */
+  /** Requested capture buffer; 0 selects on-air’s 500 ms default. */
   capture_buffer_ms?: number;
   /** Reserved: a friendly service name. Not emitted by current cores. */
   name?: string;
@@ -118,6 +118,22 @@ export interface AudioBenchmark {
   worst_case_ms: number;
   recommended_buffer_ms: number;
   within_buffer_budget: boolean;
+  live_paths?: AudioPathCheck[];
+}
+
+export interface AudioPathCheck {
+  input: string;
+  output: string | null;
+  transport: string | null;
+  duration_ms: number;
+  pcm_frames: number;
+  pcm_chunks: number;
+  max_gap_ms: number;
+  observer_lagged_chunks: number;
+  stream_lagged_chunks: number;
+  stream_chunks: number;
+  stream_clients: number;
+  issues: string[];
 }
 
 export interface PinResponse {

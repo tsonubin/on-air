@@ -1,10 +1,9 @@
 use crate::api::error::ApiError;
 use crate::dsp::bridge::RateBridge;
 use crate::dsp::PIPELINE_CHANNELS;
-use crate::pipeline::capture::DEFAULT_PULSE_BUFFER_MS;
 use crate::state::CoreState;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::header;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -61,9 +60,15 @@ pub fn radio_stream_is_live(state: &CoreState, nonce: &str) -> bool {
     state.output().snapshot().serves_radio(nonce)
 }
 
+#[derive(serde::Deserialize, Default)]
+pub struct StreamOptions {
+    sample_rate_hz: Option<u32>,
+}
+
 pub async fn stream_audio(
     State(state): State<CoreState>,
     Path(nonce): Path<String>,
+    Query(options): Query<StreamOptions>,
 ) -> Result<Response, ApiError> {
     let state = if radio_stream_is_live(&state, &nonce) {
         state
@@ -87,18 +92,30 @@ pub async fn stream_audio(
     let client_guard = StreamClientGuard(state.clone());
     let rx = state.audio_tx.subscribe();
     let pipeline_hz = *state.target_sample_rate_hz.lock();
-    let output_hz = *state.output_sample_rate_hz.lock();
+    let output_hz = options
+        .sample_rate_hz
+        .unwrap_or_else(|| *state.output_sample_rate_hz.lock());
+    if !crate::dsp::rates::STANDARD_RATES_HZ.contains(&output_hz) {
+        return Err(ApiError::validation("unsupported stream sample rate"));
+    }
     let header = wav_header(output_hz, PIPELINE_CHANNELS as u16);
+    let lagged = state.stream_lagged_chunks.clone();
     let pcm = BroadcastStream::new(rx).filter_map({
         let mut bridge = RateBridge::new(pipeline_hz, output_hz, PIPELINE_CHANNELS);
         let _client_guard = client_guard;
         move |item| {
             let _ = &_client_guard;
-            let Ok(chunk) = item else {
-                return None;
+            let chunk = match item {
+                Ok(chunk) => chunk,
+                Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(count)) => {
+                    lagged.fetch_add(count, Ordering::Relaxed);
+                    return Some(Err(std::io::Error::other(
+                        "audio reader fell behind; reconnect the live stream",
+                    )));
+                }
             };
             if pipeline_hz == output_hz {
-                return Some(Ok::<Bytes, std::convert::Infallible>(chunk));
+                return Some(Ok::<Bytes, std::io::Error>(chunk));
             }
             let resampled = bridge.process_l16_to_l16(&chunk);
             if resampled.is_empty() {
@@ -125,15 +142,12 @@ pub async fn stream_audio(
                     pcm
                 }
                 Err(_) => {
-                    // Default PipeWire capture still buffers 50 ms; zero
-                    // means automatic, not unbuffered. Allow normal batches
+                    // Zero selects on-air's default capture buffer. Allow normal batches
                     // to arrive before padding a genuine capture stall.
                     let grace = std::time::Duration::from_millis(
-                        u64::from(
-                            capture_buffer_ms
-                                .load(Ordering::Acquire)
-                                .max(DEFAULT_PULSE_BUFFER_MS),
-                        ) * 2
+                        u64::from(on_air_api::effective_capture_buffer(
+                            capture_buffer_ms.load(Ordering::Acquire),
+                        )) * 2
                             + 40,
                     );
                     if last_pcm.elapsed() < grace {

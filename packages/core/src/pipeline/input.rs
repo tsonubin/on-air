@@ -120,6 +120,7 @@ impl InputState {
 pub struct InputWiring {
     pub audio_tx: broadcast::Sender<Bytes>,
     pub ws_tx: broadcast::Sender<WsEvent>,
+    pub meter_tx: broadcast::Sender<WsEvent>,
     pub eq_gains_db: Arc<SyncMutex<[f32; 5]>>,
     /// The pipeline (input) rate the capture is converted to.
     pub input_rate_hz: Arc<SyncMutex<u32>>,
@@ -411,6 +412,8 @@ impl InputSession {
         capture_id: u64,
     ) -> super::ProcessingTaskHandle {
         let wiring = &self.inner.wiring;
+        let progress = Arc::new(AtomicU64::new(0));
+        self.supervise_capture(capture_id, progress.clone());
         spawn_processing_task_reporting(
             consumer,
             ProcessingRates {
@@ -420,17 +423,70 @@ impl InputSession {
             ProcessingOutputs {
                 eq_gains_db: wiring.eq_gains_db.clone(),
                 audio_tx: wiring.audio_tx.clone(),
-                ws_tx: wiring.ws_tx.clone(),
+                ws_tx: wiring.meter_tx.clone(),
+                progress,
             },
             self.fault_stage(),
             Some(self.death_hook(capture_id)),
         )
     }
 
+    fn supervise_capture(&self, capture_id: u64, progress: Arc<AtomicU64>) {
+        let inner = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            let mut previous = 0;
+            let mut last_progress = tokio::time::Instant::now();
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                let Some(inner) = inner.upgrade() else { return };
+                let session = InputSession { inner };
+                {
+                    let state = session.inner.state.lock().await;
+                    match &*state {
+                        InputState::Live {
+                            name,
+                            capture: Some(capture),
+                            ..
+                        } if capture.id == capture_id => {
+                            // A paused CD intentionally produces no PCM.
+                            if name == AUDIO_CD_INPUT {
+                                continue;
+                            }
+                        }
+                        _ => return,
+                    }
+                }
+                let now = progress.load(Ordering::Acquire);
+                if now != previous {
+                    previous = now;
+                    last_progress = tokio::time::Instant::now();
+                }
+                let timeout_ms = u64::from(on_air_api::effective_capture_buffer(
+                    session
+                        .inner
+                        .wiring
+                        .capture_buffer_ms
+                        .load(Ordering::Acquire),
+                ))
+                .saturating_mul(3)
+                .max(5000);
+                if last_progress.elapsed() >= std::time::Duration::from_millis(timeout_ms) {
+                    session.processing_died(capture_id, "Audio capture stopped delivering PCM; check the input device and reconnect it".into()).await;
+                    return;
+                }
+            }
+        });
+    }
+
     async fn start_capture(&self, name: &str) -> Result<(Capture, Vec<u32>), InputError> {
         let target_rate = *self.inner.wiring.input_rate_hz.lock();
         let buffer_ms = self.inner.wiring.capture_buffer_ms.load(Ordering::Acquire);
-        let ring_capacity = (target_rate as usize).saturating_mul(RING_BUFFER_DURATION_SECONDS);
+        // Leave room for two capture batches, including custom buffers longer
+        // than the original two-second ring.
+        let ring_ms = (on_air_api::effective_capture_buffer(buffer_ms) as usize)
+            .saturating_mul(2)
+            .max(RING_BUFFER_DURATION_SECONDS * 1000);
+        let ring_capacity = (target_rate as usize).saturating_mul(ring_ms) / 1000;
         let (producer, consumer) = new_ring_buffer(ring_capacity);
         let id = self.inner.next_capture_id.fetch_add(1, Ordering::AcqRel);
         let label = name.to_string();
@@ -585,6 +641,7 @@ mod tests {
         let session = InputSession::new(InputWiring {
             audio_tx,
             ws_tx,
+            meter_tx: broadcast::channel(8).0,
             eq_gains_db: Arc::new(SyncMutex::new([0.0; 5])),
             input_rate_hz: Arc::new(SyncMutex::new(44_100)),
             cd: cd.clone(),

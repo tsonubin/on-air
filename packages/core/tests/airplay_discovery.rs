@@ -5,11 +5,43 @@ use on_air_core::sender::airplay_mdns::{
 use std::net::{IpAddr, Ipv4Addr};
 
 #[test]
-fn skips_sonos_airplay_ads_and_macs() {
-    assert!(skip_airplay_model("One SL", "Sonos"));
+fn discovers_sonos_airplay_ads_but_skips_macs() {
+    assert!(!skip_airplay_model("One SL", "Sonos"));
+    assert!(!skip_airplay_model("One SL", ""));
     assert!(skip_airplay_model("Mac17,6", ""));
     assert!(!skip_airplay_model("AudioAccessory5,1", ""));
     assert!(!skip_airplay_model("AppleTV11,1", ""));
+}
+
+#[test]
+fn sonos_airplay_pair_is_a_selectable_destination() {
+    let members = [("AA", "1", "192.168.1.2"), ("BB", "0", "192.168.1.3")]
+        .into_iter()
+        .filter_map(|(id, leader, address)| {
+            device_from_txt(
+                "Bedroom._airplay._tcp.local.",
+                id,
+                "One SL",
+                "Sonos",
+                "sonos-pair",
+                leader,
+                "1",
+                "Bedroom",
+                "",
+                address.parse().unwrap(),
+            )
+        })
+        .collect();
+    let listed = collapse_pairs(members);
+    assert_eq!(
+        listed.len(),
+        1,
+        "Sonos AirPlay advertisements must remain visible"
+    );
+    assert_eq!(listed[0].id, "AA");
+    assert_eq!(listed[0].kind, "pair");
+    assert_eq!(listed[0].member_count, 2);
+    assert_eq!(listed[0].address, "192.168.1.2");
 }
 
 #[test]

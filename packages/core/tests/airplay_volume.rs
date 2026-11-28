@@ -69,3 +69,18 @@ fn pyatv_helper_applies_volume_changes_while_streaming() {
     let _ = child.wait();
     assert_eq!(changed.as_deref(), Some("volume:73"));
 }
+
+#[test]
+fn live_pcm_source_contract() {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/airplay_source.py");
+    let result = Command::new("python3")
+        .arg(script)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}

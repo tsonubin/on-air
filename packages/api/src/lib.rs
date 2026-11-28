@@ -143,9 +143,26 @@ pub struct StatusResponse {
     /// A recent, observed host firewall block affecting the audio port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firewall_warning: Option<FirewallWarning>,
-    /// Zero means the capture backend's default buffer.
+    /// Zero selects on-air's 500 ms default (subject to driver limits).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_buffer_ms: Option<u32>,
+}
+
+/// Zero selects on-air's default; explicit values are milliseconds.
+pub const DEFAULT_CAPTURE_BUFFER_MS: u32 = 500;
+pub const MAX_CAPTURE_BUFFER_MS: u32 = 10_000;
+pub const CAPTURE_BUFFER_PRESETS_MS: &[u32] = &[0, 500, 1000, 2000];
+
+pub fn valid_capture_buffer(ms: u32) -> bool {
+    ms <= MAX_CAPTURE_BUFFER_MS
+}
+
+pub fn effective_capture_buffer(ms: u32) -> u32 {
+    if ms == 0 {
+        DEFAULT_CAPTURE_BUFFER_MS
+    } else {
+        ms
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,6 +175,25 @@ pub struct AudioBenchmark {
     pub worst_case_ms: f64,
     pub recommended_buffer_ms: u32,
     pub within_buffer_budget: bool,
+    #[serde(default)]
+    pub live_paths: Vec<AudioPathCheck>,
+}
+
+/// Passive observations of a real, already active capture/output path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioPathCheck {
+    pub input: String,
+    pub output: Option<String>,
+    pub transport: Option<String>,
+    pub duration_ms: u64,
+    pub pcm_frames: u64,
+    pub pcm_chunks: u64,
+    pub max_gap_ms: f64,
+    pub observer_lagged_chunks: u64,
+    pub stream_lagged_chunks: u64,
+    pub stream_chunks: u64,
+    pub stream_clients: usize,
+    pub issues: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

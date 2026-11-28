@@ -10,11 +10,11 @@ use tower::ServiceExt;
 
 #[test]
 fn recommendation_leaves_three_times_observed_stalls_plus_one_quantum() {
-    assert_eq!(recommendation(0.0, 23.0), (50, true));
-    assert_eq!(recommendation(20.0, 23.0), (100, true));
-    assert_eq!(recommendation(50.0, 23.0), (200, true));
-    assert_eq!(recommendation(100.0, 23.0), (400, true));
-    assert_eq!(recommendation(200.0, 23.0), (400, false));
+    assert_eq!(recommendation(0.0, 23.0), (500, true));
+    assert_eq!(recommendation(100.0, 23.0), (500, true));
+    assert_eq!(recommendation(200.0, 23.0), (1000, true));
+    assert_eq!(recommendation(400.0, 23.0), (2000, true));
+    assert_eq!(recommendation(700.0, 23.0), (2000, false));
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn capture_buffer_is_applied_in_frames_and_respects_backend_limits() {
     );
     assert_eq!(
         capture_buffer_size(48_000, 0, &supported),
-        BufferSize::Default
+        BufferSize::Fixed(8192)
     );
     assert_eq!(
         capture_buffer_size(48_000, 100, &SupportedBufferSize::Unknown),
@@ -51,7 +51,7 @@ fn the_real_pipeline_check_returns_measurements_without_hardware() {
     assert!(report.duration_ms > 0);
     assert!(report.pipeline_p95_ms.is_finite());
     assert!(report.scheduler_p95_ms >= 0.0);
-    assert!([50, 100, 200, 400].contains(&report.recommended_buffer_ms));
+    assert!([500, 1000, 2000].contains(&report.recommended_buffer_ms));
 }
 
 fn buffer_request(ms: u32) -> Request<Body> {
@@ -66,13 +66,13 @@ async fn changing_buffer_keeps_the_input_selected_and_rejects_invalid_values() {
     let state = CoreState::new_mock().await;
     state.input().activate("Mock Monitor").await.unwrap();
     let app = on_air_core::build_router(state.clone());
-    for ms in [50, 200, 400, 0] {
+    for ms in [50, 200, 400, 500, 1000, 2000, 750, 10_000, 0] {
         let response = app.clone().oneshot(buffer_request(ms)).await.unwrap();
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert_eq!(on_air_core::status_for(&state).capture_buffer_ms, Some(ms));
         assert_eq!(state.input().active_name().as_deref(), Some("Mock Monitor"));
     }
-    let response = app.oneshot(buffer_request(1)).await.unwrap();
+    let response = app.oneshot(buffer_request(10_001)).await.unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(on_air_core::status_for(&state).capture_buffer_ms, Some(0));
 }
@@ -127,4 +127,32 @@ async fn capture_buffer_survives_core_restart() {
         Some(200)
     );
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn live_observation_distinguishes_a_stalled_source_from_dsp_capacity() {
+    let state = CoreState::new_mock().await;
+    state.input().activate("Mock Monitor").await.unwrap();
+    let stalled = on_air_core::audio_benchmark::observe_path(
+        state.clone(),
+        std::time::Duration::from_millis(50),
+    )
+    .await;
+    assert_eq!(stalled.pcm_frames, 0);
+    assert!(stalled.issues.iter().any(|issue| issue.contains("no PCM")));
+    let tx = state.audio_tx.clone();
+    let publisher = tokio::spawn(async move {
+        for _ in 0..8 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let _ = tx.send(bytes::Bytes::from(vec![0; 480 * 4]));
+        }
+    });
+    let live =
+        on_air_core::audio_benchmark::observe_path(state, std::time::Duration::from_millis(100))
+            .await;
+    publisher.await.unwrap();
+    assert_eq!(live.pcm_frames, 3840);
+    assert_eq!(live.pcm_chunks, 8);
+    assert!(live.issues.is_empty(), "{:?}", live.issues);
+    assert!(live.max_gap_ms < 70.0);
 }

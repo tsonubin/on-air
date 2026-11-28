@@ -81,6 +81,7 @@ pub struct CoreState {
     pub(crate) patchbay: Arc<crate::patchbay::Patchbay>,
     pub(crate) patchbay_endpoint: bool,
     pub(crate) sender_lock: Arc<Mutex<()>>,
+    pub(crate) receiver_leases: crate::sender::lease::ReceiverLeases,
     pub(crate) legacy_output: Option<OutputSession>,
     // Sessions. Each owns its live resources under its own transition lock.
     output: OutputSession,
@@ -95,6 +96,7 @@ pub struct CoreState {
     /// Pipeline PCM: processed interleaved stereo L16 at the input rate.
     pub audio_tx: broadcast::Sender<Bytes>,
     pub ws_tx: broadcast::Sender<WsEvent>,
+    pub meter_tx: broadcast::Sender<WsEvent>,
 
     // Catalogs.
     pub(crate) sonos: Arc<Mutex<DeviceRegistry>>,
@@ -135,6 +137,7 @@ pub struct CoreState {
     /// Sonos recovery uses it to distinguish a connected reader from one that
     /// has stopped draining audio.
     pub stream_progress: Arc<AtomicU64>,
+    pub(crate) stream_lagged_chunks: Arc<AtomicU64>,
     /// The HTTP port, recorded by `serve_with_state`; receivers pull the
     /// radio stream from it.
     pub(crate) serve_port: Arc<AtomicU16>,
@@ -170,10 +173,10 @@ pub fn service_transition(current: bool, requested: bool) -> ServiceTransition {
 }
 
 pub const TARGET_SAMPLE_RATE_DEFAULT_HZ: u32 = 44100;
-// Network speakers buffer and read live radio streams in bursts. At 1024 stereo
-// frames per chunk this retains roughly 12 seconds / 2 MiB at 44.1 kHz, enough
-// to absorb Sonos read pauses without making the audio path unbounded.
-const AUDIO_BROADCAST_CAPACITY: usize = 512;
+// Retain at least two maximum capture batches at the highest pipeline rate:
+// 2048 × 1024 frames covers 20 seconds at 96 kHz (8 MiB of retained PCM).
+// Capacity is bounded and is retention, not a playout-delay reservation.
+const AUDIO_BROADCAST_CAPACITY: usize = 2048;
 
 fn bluetooth_ids(devices: &[BluetoothDevice]) -> Vec<(String, String)> {
     devices
@@ -225,6 +228,7 @@ impl CoreState {
     ) -> Self {
         let (audio_tx, _) = broadcast::channel(AUDIO_BROADCAST_CAPACITY);
         let (ws_tx, _) = broadcast::channel(64);
+        let (meter_tx, _) = broadcast::channel(8);
         let cd = CdDeck::new();
         cd.set_event_sink(ws_tx.clone());
         let eq_gains_db = Arc::new(StdMutex::new(saved_settings.eq_gains_db));
@@ -235,15 +239,18 @@ impl CoreState {
         let input = InputSession::new(InputWiring {
             audio_tx: audio_tx.clone(),
             ws_tx: ws_tx.clone(),
+            meter_tx: meter_tx.clone(),
             eq_gains_db: eq_gains_db.clone(),
             input_rate_hz: target_sample_rate_hz.clone(),
             cd: cd.clone(),
             capture_buffer_ms: capture_buffer_ms.clone(),
         });
+        output.watch_input(input.clone());
         CoreState {
             patchbay: Arc::new(crate::patchbay::Patchbay::new(None, false)),
             patchbay_endpoint: false,
             sender_lock: Arc::new(Mutex::new(())),
+            receiver_leases: crate::sender::lease::ReceiverLeases::default(),
             legacy_output: None,
             output,
             input,
@@ -251,6 +258,7 @@ impl CoreState {
             cd,
             audio_tx,
             ws_tx,
+            meter_tx,
             sonos: Arc::new(Mutex::new(DeviceRegistry::new())),
             airplay: Arc::new(StdMutex::new(Vec::new())),
             owntone_base: Arc::new(StdMutex::new("http://127.0.0.1:3689".into())),
@@ -272,6 +280,7 @@ impl CoreState {
             pairing_verify_lock: Arc::new(Mutex::new(())),
             stream_clients: Arc::new(AtomicUsize::new(0)),
             stream_progress: Arc::new(AtomicU64::new(0)),
+            stream_lagged_chunks: Arc::new(AtomicU64::new(0)),
             serve_port: Arc::new(AtomicU16::new(crate::DEFAULT_PORT)),
             firewall_warning: Arc::new(StdMutex::new(None)),
             firewall_repair_lock: Arc::new(Mutex::new(())),
@@ -365,8 +374,10 @@ impl CoreState {
         child.legacy_output = Some(self.output.clone());
         let (audio_tx, _) = broadcast::channel(AUDIO_BROADCAST_CAPACITY);
         let (ws_tx, _) = broadcast::channel(64);
+        let (meter_tx, _) = broadcast::channel(8);
         child.audio_tx = audio_tx;
         child.ws_tx = ws_tx;
+        child.meter_tx = meter_tx;
         child.patchbay = Arc::new(crate::patchbay::Patchbay::new(None, self.mock));
         child.settings_persistence = None;
         child.saved_settings = Arc::new(StdMutex::new(SavedSettings::default()));
@@ -378,6 +389,7 @@ impl CoreState {
         child.output_volume = Arc::new(AtomicU8::new(self.output_volume()));
         child.stream_clients = Arc::new(AtomicUsize::new(0));
         child.stream_progress = Arc::new(AtomicU64::new(0));
+        child.stream_lagged_chunks = Arc::new(AtomicU64::new(0));
         child.background = Arc::new(StdMutex::new(BackgroundTasks::default()));
         child.cd = CdDeck::new();
         child.output = OutputSession::new(child.ws_tx.clone(), child.output_sample_rate_hz.clone());
@@ -385,12 +397,14 @@ impl CoreState {
         child.input = InputSession::new(InputWiring {
             audio_tx: child.audio_tx.clone(),
             ws_tx: child.ws_tx.clone(),
+            meter_tx: child.meter_tx.clone(),
             eq_gains_db: child.eq_gains_db.clone(),
             input_rate_hz: child.target_sample_rate_hz.clone(),
             cd: child.cd.clone(),
             // Patchbay captures follow the user's capture buffer too.
             capture_buffer_ms: child.capture_buffer_ms.clone(),
         });
+        child.output.watch_input(child.input.clone());
         child.input.set_mock(self.mock);
         child
     }
@@ -718,6 +732,7 @@ impl CoreState {
                 self.airplay.clone(),
                 self.owntone_base.clone(),
                 self.ws_tx.clone(),
+                self.sonos.clone(),
             ),
         ]
     }
@@ -821,6 +836,27 @@ mod tests {
                 "round {round}: inhibitor disagrees with the live flag"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_same_speaker_cannot_be_owned_through_sonos_and_airplay_at_once() {
+        let state = CoreState::new_mock().await;
+        state.airplay.lock()[0].address = "127.0.0.1".into();
+        let child = state.patchbay_child();
+        crate::session::activate(&state, "sonos", "uuid:mock-sonos")
+            .await
+            .unwrap();
+        let result = crate::session::activate(&child, "airplay", "ap-living").await;
+        assert!(
+            result.is_err(),
+            "A second transport must not take over an owned physical receiver"
+        );
+        assert_eq!(
+            state.output().snapshot().phase,
+            crate::session::OutputPhase::Live
+        );
+        state.shutdown().await;
+        child.shutdown().await;
     }
 
     #[tokio::test]

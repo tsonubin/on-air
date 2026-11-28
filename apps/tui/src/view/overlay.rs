@@ -152,7 +152,7 @@ pub(super) fn audio_check_overlay(model: &Model, frame: &mut Frame, area: Rect) 
         .unwrap_or(0);
     let label = |ms| {
         if ms == 0 {
-            "system default".to_string()
+            "default (500 ms)".to_string()
         } else {
             format!("{ms} ms")
         }
@@ -163,10 +163,15 @@ pub(super) fn audio_check_overlay(model: &Model, frame: &mut Frame, area: Rect) 
             "Selected buffer: {}   ← / → to choose",
             label(model.buffer_choice_ms)
         )),
-        Line::from("Enter: run ~2 second check   a: apply selected buffer   Esc: close"),
+        Line::from("Enter: run audio check   a: apply   c: custom buffer   Esc: close"),
         Line::from("Check during your usual workload; settings stay unchanged until applied."),
         Line::from("Larger buffers trade more delay for tolerance of scheduling stalls."),
     ];
+    if let Some(input) = &model.custom_buffer_input {
+        lines.push(Line::from(format!(
+            "Custom buffer (1–10000 ms): {input} · Enter to select"
+        )));
+    }
     if let Some(report) = &model.benchmark {
         lines.extend(
             crate::cli::benchmark_text(report)

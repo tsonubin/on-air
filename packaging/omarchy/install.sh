@@ -103,7 +103,7 @@ if ! sudo pacman -U -- "$pkgfile"; then
 fi
 
 echo "== Preparing the local AirPlay backend"
-if ! python3 -c 'import pyatv' 2>/dev/null; then
+if ! python3 -c 'import pyatv; from importlib.metadata import version; assert version("pyatv") == "0.18.0"' 2>/dev/null; then
   # Arch protects system Python from pip installs. Populate uv's user cache,
   # which the sender also probes with --offline (no downloads during playback).
   if ! command -v uv >/dev/null 2>&1; then
@@ -118,8 +118,8 @@ if ! python3 -c 'import pyatv' 2>/dev/null; then
     uv_bin=$HOME/.local/bin/uv
   fi
   # pyatv 0.18 calls the pre-2.0 positional SRP API during pairing.
-  "$uv_bin" run --with pyatv --with 'srptools<2' --python python3 python3 -c 'import pyatv'
-  "$uv_bin" run --offline --with pyatv --with 'srptools<2' --python python3 python3 -c 'import pyatv'
+  "$uv_bin" run --with pyatv==0.18.0 --with 'srptools<2' --python python3 python3 -c 'import pyatv'
+  "$uv_bin" run --offline --with pyatv==0.18.0 --with 'srptools<2' --python python3 python3 -c 'import pyatv'
 fi
 
 if command -v ufw >/dev/null 2>&1; then

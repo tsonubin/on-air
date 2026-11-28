@@ -1,17 +1,22 @@
-import { Button, FieldGroup, Picker, Row, Spacer } from "@expo/ui";
+import { Button, FieldGroup, Picker, Row, Spacer, TextInput, useNativeState } from "@expo/ui";
 import {
   AUDIO_CHECK_DESCRIPTION,
   AUDIO_CHECK_OVER_BUDGET,
   audioBenchmarkSummary,
   CAPTURE_BUFFER_OPTIONS,
   captureBufferLabel,
+  validCaptureBuffer,
 } from "@on-air/control-client";
+import { useState } from "react";
 import { useRemoteSession } from "@/remote-session";
 import { SettingsForm, sectionModifiers } from "@/settings-form";
 import { FormText, sectionTitle } from "@/ui/form-text";
 
 const rate = (hz: number) => `${hz / 1000} kHz`;
 export default function AudioFormatScreen() {
+  const [custom, setCustom] = useState(false);
+  const [customText, setCustomText] = useState("750");
+  const customInput = useNativeState("750");
   const {
     sampleRate,
     outputSampleRate,
@@ -74,19 +79,49 @@ export default function AudioFormatScreen() {
           <FormText variant="body">Requested capture buffer</FormText>
           <Spacer />
           <Picker
-            selectedValue={captureBufferMs ?? 0}
+            selectedValue={custom ? -1 : (captureBufferMs ?? 0)}
             appearance="menu"
             enabled={
               view.controlsEnabled && captureBufferMs !== undefined && !audioPerformance.busy
             }
-            onValueChange={(value) => void audioPerformance.apply(Number(value))}
+            onValueChange={(value) => {
+              setCustom(Number(value) === -1);
+              if (Number(value) !== -1) void audioPerformance.apply(Number(value));
+            }}
             testID="capture-buffer-picker"
           >
             {CAPTURE_BUFFER_OPTIONS.map((ms) => (
               <Picker.Item key={ms} label={captureBufferLabel(ms)} value={ms} />
             ))}
+            {captureBufferMs !== undefined &&
+              !CAPTURE_BUFFER_OPTIONS.some((ms) => ms === captureBufferMs) && (
+                <Picker.Item label={captureBufferLabel(captureBufferMs)} value={captureBufferMs} />
+              )}
+            <Picker.Item label="Custom…" value={-1} />
           </Picker>
         </Row>
+        {custom && (
+          <>
+            <TextInput
+              value={customInput}
+              onChangeText={setCustomText}
+              placeholder="Custom buffer (1–10000 ms)"
+              keyboardType="number-pad"
+              editable={view.controlsEnabled && !audioPerformance.busy}
+              testID="custom-capture-buffer"
+            />
+            <Button
+              label="Apply custom buffer"
+              disabled={
+                !view.controlsEnabled ||
+                audioPerformance.busy ||
+                !validCaptureBuffer(Number(customText))
+              }
+              onPress={() => void audioPerformance.apply(Number(customText))}
+              testID="apply-custom-capture-buffer"
+            />
+          </>
+        )}
         <Button
           label={audioPerformance.busy ? "Working…" : "Run audio check"}
           disabled={!view.controlsEnabled || captureBufferMs === undefined || audioPerformance.busy}
